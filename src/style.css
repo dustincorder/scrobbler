@@ -476,7 +476,7 @@ input, select, textarea, button { font: inherit; }
 .panel h3:first-of-type { margin-top: 4px; }
 .hint { color: var(--text-3); font-size: 12.5px; display: flex; flex-direction: column; gap: 4px; margin-top: 12px; }
 .token-list { margin-top: 16px; display: flex; flex-direction: column; }
-.token-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
+.token-row { display: flex; flex-wrap: wrap; overflow-wrap: anywhere; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
 .token-row.revoked { opacity: 0.5; }
 
 /* ---------- misc ---------- */

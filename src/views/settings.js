@@ -1,3 +1,4 @@
+import { rememberToken, readToken, forgetToken } from '../tokenStore.js';
 import { functionCall, supabase, FUNCTIONS_URL, signOut, validateUsername } from '../api.js';
 import { el, sectionHead, avatar } from '../ui.js';
 import { href, navigate } from '../router.js';
@@ -125,12 +126,6 @@ export async function renderSettings(app) {
   const webhookBase = `${FUNCTIONS_URL}/api/webhook`;
 
   const tokens = await functionCall('/tokens');
-  let webhookToken = null;
-  try {
-    webhookToken = localStorage.getItem('scrobble:webhook-token');
-  } catch { /* private mode */ }
-  const hasWebhook = Boolean(webhookToken) && (tokens.tokens ?? []).some((t) => t.kind === 'webhook' && !t.revoked_at);
-
   const clientsPanel = el('section', { class: 'panel' });
   clientsPanel.append(sectionHead('Клиенты'));
 
@@ -145,14 +140,8 @@ export async function renderSettings(app) {
   clientsPanel.append(el('h3', { text: 'Web Scrobbler (браузер)' }));
   clientsPanel.append(el('ol', { class: 'steps' },
     el('li', { text: 'Настройки расширения → Добавить сервис → Webhook.' }),
-    el('li', { text: 'Вставь URL ниже и сохрани.' }),
+    el('li', { text: 'В разделе «Токены» ниже открой webhook-токен кнопкой «Показать». Скопируй Webhook URL и сохрани его в расширении.' }),
   ));
-  if (hasWebhook) {
-    clientsPanel.append(copyRow('Webhook URL', `${webhookBase}?token=${webhookToken}`));
-    clientsPanel.append(el('p', { class: 'hint', text: 'URL хранится в этом браузере. Если потерял — отзови токен и создай новый.' }));
-  } else {
-    clientsPanel.append(el('p', { class: 'hint', text: 'Создай webhook-токен в разделе «Токены» ниже — URL появится здесь.' }));
-  }
 
   clientsPanel.append(el('h3', { text: 'ListenBrainz-совместимые клиенты' }));
   clientsPanel.append(copyRow('API URL', `${FUNCTIONS_URL}/api`));
@@ -203,7 +192,8 @@ export async function renderSettings(app) {
   const tokenPanel = el('section', { class: 'panel' });
   tokenPanel.append(sectionHead('Токены'));
 
-  const newTokenSlot = el('div', { class: 'hint' });
+  const status = el('div', { class: 'hint', role: 'status' });
+  const tokenList = el('div', { class: 'token-list' });
   const kind = el('select', {},
     el('option', { value: 'session', text: 'API-ключ' }),
     el('option', { value: 'webhook', text: 'Web Scrobbler (webhook)' }),
@@ -218,64 +208,80 @@ export async function renderSettings(app) {
         method: 'POST',
         body: { kind: kind.value, label: label.value.trim() || null },
       });
-      if (kind.value === 'webhook') {
-        try { localStorage.setItem('scrobble:webhook-token', result.token); } catch { /* ignore */ }
-      }
-      newTokenSlot.replaceChildren(
-        el('p', { text: 'Токен создан. Скопируй сейчас — потом не покажу.' }),
-        copyRow('Token', result.token),
-        kind.value === 'session'
-          ? el('p', { text: 'Это универсальный ключ: работает как sk в /api/2.0 (method=track.scrobble&sk=…) и как ?token= в /api/scrobble.' })
-          : null,
-      );
-      await refreshTokens();
+      if (app.session?.user.id !== profile.id) return;
+      const saved = rememberToken(profile.id, result.id, result.token);
+      status.textContent = saved ? 'Токен создан.' : 'Браузер запретил сохранение. Скопируй токен до ухода со страницы.';
+      tokenList.querySelector('.empty-tokens')?.remove();
+      tokenList.prepend(tokenEntry({ ...result, created_at: new Date().toISOString() }, result.token));
     } catch (error) {
-      newTokenSlot.textContent = error.message;
+      status.textContent = error.message;
     } finally {
       create.disabled = false;
     }
   });
 
-  const tokenList = el('div', { class: 'token-list' });
-  async function refreshTokens() {
-    const data = await functionCall('/tokens');
-    tokenList.replaceChildren();
-    const rows = data.tokens ?? [];
-    if (!rows.length) {
-      tokenList.append(el('p', { class: 'muted', text: 'Пока ни одного токена.' }));
-      return;
+  function tokenEntry(token, freshSecret) {
+    const row = el('div', { class: `token-row${token.revoked_at ? ' revoked' : ''}` });
+    row.append(el('div', {},
+      el('strong', { text: token.label || token.kind }),
+      el('div', { class: 'muted small', text: `${token.kind} · создан ${shortDate(token.created_at)}${token.last_used_at ? ` · использован ${shortDate(token.last_used_at)}` : ''}` }),
+    ));
+    const entry = el('div', {}, row);
+    if (token.revoked_at) {
+      forgetToken(profile.id, token.id);
+      row.append(el('span', { class: 'muted small', text: 'отозван' }));
+      return entry;
     }
-    for (const token of rows) {
-      const row = el('div', { class: `token-row${token.revoked_at ? ' revoked' : ''}` });
-      row.append(el('div', {},
-        el('strong', { text: token.label || token.kind }),
-        el('div', { class: 'muted small', text: `${token.kind} · создан ${shortDate(token.created_at)}${token.last_used_at ? ` · использован ${shortDate(token.last_used_at)}` : ''}` }),
-      ));
-      if (!token.revoked_at) {
-        const revoke = el('button', { class: 'button danger small', type: 'button', text: 'Отозвать' });
-        revoke.addEventListener('click', async () => {
-          revoke.disabled = true;
-          await functionCall(`/tokens?id=${encodeURIComponent(token.id)}`, { method: 'DELETE' });
-          if (token.kind === 'webhook') {
-            try { localStorage.removeItem('scrobble:webhook-token'); } catch { /* ignore */ }
-          }
-          await refreshTokens();
-        });
-        row.append(revoke);
-      } else {
-        row.append(el('span', { class: 'muted small', text: 'отозван' }));
+    const actions = el('div', { class: 'button-row' });
+    row.append(actions);
+    const secret = freshSecret || readToken(profile.id, token.id);
+    if (secret) {
+      const details = el('div');
+      const toggle = el('button', { class: 'button secondary small', type: 'button' });
+      function show(visible) {
+        toggle.textContent = visible ? 'Скрыть' : 'Показать';
+        toggle.setAttribute('aria-expanded', String(visible));
+        details.replaceChildren();
+        if (!visible) return;
+        if (token.kind === 'webhook') {
+          details.append(copyRow('Webhook URL', `${webhookBase}?token=${encodeURIComponent(secret)}`));
+        }
+        details.append(copyRow('Токен', secret));
       }
-      tokenList.append(row);
+      show(Boolean(freshSecret));
+      toggle.addEventListener('click', () => show(!details.childElementCount));
+      actions.append(toggle);
+      entry.append(details);
+    } else {
+      entry.append(el('p', { class: 'hint', text: 'В этом браузере нет копии токена.' }));
     }
+    const revoke = el('button', { class: 'button danger small', type: 'button', text: 'Отозвать' });
+    revoke.addEventListener('click', async () => {
+      revoke.disabled = true;
+      try {
+        await functionCall(`/tokens?id=${encodeURIComponent(token.id)}`, { method: 'DELETE' });
+        entry.replaceWith(tokenEntry({ ...token, revoked_at: new Date().toISOString() }));
+        status.textContent = 'Токен отозван.';
+      } catch (error) {
+        status.textContent = error.message;
+        revoke.disabled = false;
+      }
+    });
+    actions.append(revoke);
+    return entry;
   }
 
+  for (const token of tokens.tokens ?? []) tokenList.append(tokenEntry(token));
+  if (!tokenList.childElementCount) {
+    tokenList.append(el('p', { class: 'muted empty-tokens', text: 'Пока ни одного токена.' }));
+  }
   tokenPanel.append(
+    el('p', { class: 'hint', text: 'Новые токены сохраняются в этом браузере до выхода из аккаунта или очистки данных сайта. Любой, у кого есть доступ к этой сессии, сможет их увидеть.' }),
     el('div', { class: 'grid-3' }, kind, label, create),
-    newTokenSlot,
+    status,
     tokenList,
   );
   wrap.append(tokenPanel);
-  refreshTokens().catch(() => {});
 
   // ---------- пароль ----------
   const passwordPanel = el('section', { class: 'panel' });

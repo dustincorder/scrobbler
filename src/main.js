@@ -1,3 +1,4 @@
+import { clearTokens } from './tokenStore.js';
 import {
   configured, supabase, ownerProfile,
 } from './api.js';
@@ -197,15 +198,26 @@ async function boot() {
     app.profile = profile ?? null;
   }
 
-  supabase.auth.onAuthStateChange(async (_event, session) => {
+  supabase.auth.onAuthStateChange((event, session) => {
+    const previous = app.session?.user.id;
+    const current = session?.user.id;
     app.session = session ?? null;
-    if (session?.user) {
-      const { data: profile } = await supabase.from('profiles').select('*').eq('id', session.user.id).maybeSingle();
-      app.profile = profile ?? null;
-    } else {
-      app.profile = null;
+    // Supabase also emits SIGNED_IN when a tab becomes visible again.
+    if (previous === current && event !== 'USER_UPDATED' && (app.profile || !current)) return;
+    if (previous && previous !== current) clearTokens(previous);
+    if (previous !== current) app.profile = null;
+    if (!current) {
+      render();
+      return;
     }
-    render();
+    // Query outside the auth callback so the SDK can release its lock.
+    setTimeout(async () => {
+      if (app.session?.user.id !== current) return;
+      const { data: profile } = await supabase.from('profiles').select('*').eq('id', current).maybeSingle();
+      if (app.session?.user.id !== current) return;
+      app.profile = profile ?? null;
+      render();
+    }, 0);
   });
 
   window.addEventListener('hashchange', render);

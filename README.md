@@ -92,7 +92,7 @@ Pano получает ключ сессии через `auth.getMobileSession`. 
 ### Web Scrobbler
 
 1. Сайт → Настройки → Токены → создать **webhook**-токен.
-2. Скопировать появившийся URL вида
+2. Скопировать Webhook URL под токеном (повторно — **Показать** в том же браузере до выхода из аккаунта) вида
    `https://<project-ref>.supabase.co/functions/v1/api/webhook?token=…`.
 3. Web Scrobbler → Настройки → Добавить сервис → **Webhook** → вставить URL.
 
